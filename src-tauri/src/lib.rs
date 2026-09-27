@@ -999,13 +999,9 @@ fn start_process(app: &AppEntry) -> io::Result<()> {
     let mut command = Command::new(&path);
     command.args(args);
 
-    let working_dir = if app.working_dir.trim().is_empty() {
-        path.parent().map(Path::to_path_buf)
-    } else {
-        Some(PathBuf::from(expand_env_placeholders(
-            app.working_dir.trim(),
-        )))
-    };
+    // 工作目录可能指向已被删除的旧版本目录（如 Discord 的 app-1.0.9251），
+    // 直接传给 CreateProcessW 会报 os error 267，这里先解析出可用的目录。
+    let working_dir = resolve_working_dir(app);
 
     if let Some(working_dir) = &working_dir {
         command.current_dir(working_dir);
@@ -1411,17 +1407,9 @@ fn app_launch_target_exists(app: &AppEntry) -> bool {
     }
 
     let path = Path::new(app.path.trim());
-    if app.path.trim().is_empty() || !path.is_file() {
-        return false;
-    }
-
-    let working_dir = app.working_dir.trim();
-    if working_dir.is_empty() {
-        return true;
-    }
-
-    let expanded = expand_env_placeholders(working_dir);
-    Path::new(&expanded).is_dir()
+    // 只校验启动目标本身：工作目录失效时启动流程会回退，和资源管理器行为一致，
+    // 不应因此判定条目失效（否则每次扫描都要重新解析快捷方式并重提图标）。
+    !app.path.trim().is_empty() && path.is_file()
 }
 
 fn expand_env_placeholders(value: &str) -> String {
@@ -1478,6 +1466,31 @@ fn is_shell_apps_folder_path(value: &str) -> bool {
         .trim()
         .to_ascii_lowercase()
         .starts_with("shell:appsfolder\\")
+}
+
+/// 解析实际可用的工作目录。
+///
+/// 快捷方式记录的"起始位置"可能已经失效 —— Squirrel / Electron 类应用（Discord、
+/// Slack 等）自更新后会删除旧的 `app-<version>` 目录，而快捷方式不会同步更新。
+/// 资源管理器 / `ShellExecuteW` 会忽略失效的起始位置照常启动，但 `CreateProcessW`
+/// 会直接返回 `ERROR_DIRECTORY`（os error 267「目录名称无效」），这是双击能打开、
+/// 本软件却启动不了的原因。
+///
+/// 这里跟随 ShellExecute 的容错行为：起始位置失效时回退到可执行文件所在目录；
+/// 两者都不可用就不设置工作目录（继承当前进程目录），而不是让启动失败。
+fn resolve_working_dir(app: &AppEntry) -> Option<PathBuf> {
+    let working_dir = app.working_dir.trim();
+    if !working_dir.is_empty() {
+        let candidate = PathBuf::from(expand_env_placeholders(working_dir));
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+
+    Path::new(app.path.trim())
+        .parent()
+        .filter(|parent| parent.is_dir())
+        .map(Path::to_path_buf)
 }
 
 fn app_entry_from_exe(path: &Path, refresh_icon: bool) -> AppEntry {
@@ -2323,6 +2336,72 @@ mod tests {
         assert_eq!(matched_names(apps.clone(), "xi"), vec!["微信"]);
         assert_eq!(matched_names(apps.clone(), "wyyyy"), vec!["网易云音乐"]);
         assert_eq!(matched_names(apps, "wang"), vec!["网易云音乐"]);
+    }
+
+    /// 复现 Discord 的场景：快捷方式记录的起始位置 `app-1.0.9251` 已被更新删除。
+    /// 应当像资源管理器一样照常启动，回退到可执行文件所在目录。
+    #[test]
+    fn resolve_working_dir_falls_back_to_exe_directory() {
+        let base = std::env::temp_dir().join(format!("taurilaunch-workdir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let app_dir = base.join("Discord");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(app_dir.join("Update.exe"), b"stub").unwrap();
+
+        let mut app = test_app("Discord");
+        app.path = app_dir.join("Update.exe").to_string_lossy().into_owned();
+        app.working_dir = app_dir
+            .join("app-1.0.9251")
+            .to_string_lossy()
+            .into_owned();
+
+        assert_eq!(resolve_working_dir(&app).unwrap(), app_dir);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_working_dir_keeps_valid_directory() {
+        let base = std::env::temp_dir().join(format!("taurilaunch-workdir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let working = base.join("work");
+        fs::create_dir_all(&working).unwrap();
+
+        let mut app = test_app("Discord");
+        app.path = base.join("Discord.exe").to_string_lossy().into_owned();
+        app.working_dir = working.to_string_lossy().into_owned();
+
+        assert_eq!(resolve_working_dir(&app).unwrap(), working);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// 起始位置和可执行文件目录都不可用时不设置工作目录，
+    /// 绝不把失效目录交给 CreateProcessW（会报 os error 267）。
+    #[test]
+    fn resolve_working_dir_drops_unusable_directory() {
+        let mut app = test_app("Discord");
+        app.working_dir = r"C:\Missing\app-1.0.9251".to_string();
+
+        assert_eq!(resolve_working_dir(&app), None);
+    }
+
+    /// 起始位置失效不应让条目在扫描时被判定为失效，否则每次扫描都会重提图标。
+    #[test]
+    fn app_launch_target_exists_ignores_invalid_working_dir() {
+        let base = std::env::temp_dir().join(format!("taurilaunch-exists-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let exe = base.join("Discord.exe");
+        fs::write(&exe, b"stub").unwrap();
+
+        let mut app = test_app("Discord");
+        app.path = exe.to_string_lossy().into_owned();
+        app.working_dir = base.join("app-1.0.9251").to_string_lossy().into_owned();
+
+        assert!(app_launch_target_exists(&app));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
 

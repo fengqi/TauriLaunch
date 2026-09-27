@@ -120,8 +120,8 @@ cmd /c "call `"$vsdev`" -arch=x64 && npm run tauri dev"
 - 当前 `.lnk` 解析使用 PowerShell 调用 Windows WScript Shell COM，后续如果扫描性能不够，再替换为 Rust 侧直接 COM 调用。
 - `.lnk` 解析后必须确认目标文件存在；目标不存在的残留快捷方式不生成条目，也不进入图标提取。解析结果会保存 `iconSource`；普通扫描不会因为旧条目缺少该字段而自动刷新图标缓存。
 - 应用商店 / MSIX 应用不依赖监听目录快捷方式；扫描阶段调用 `Get-StartApps`，把带 `AppID` 的项目保存为 `shell:AppsFolder\...`，再通过 Appx 包清单里的 `Square150x150Logo` / `Square44x44Logo` 生成 128 图标缓存。
-- 扫描先按 `source` 查旧条目；旧条目目标文件存在、工作目录有效或为空、启动参数可解析时，直接复用旧记录。普通扫描不检查缓存文件是否仍存在；文件存在性检查和补齐由设置页 `重建缓存` 显式触发。需要重建条目时，旧 metadata 按 `id`、`source`、实际启动目标加启动参数依次匹配，避免来源变化导致启动次数清零。
-- 目标不存在、工作目录失效或启动参数不可解析时，不复用旧记录，重新解析 `.lnk` / `.exe`。
+- 扫描先按 `source` 查旧条目；旧条目目标文件存在、启动参数可解析时，直接复用旧记录。工作目录是否有效不影响复用：失效时 `resolve_working_dir()` 会回退，不需要重建条目。普通扫描不检查缓存文件是否仍存在；文件存在性检查和补齐由设置页 `重建缓存` 显式触发。需要重建条目时，旧 metadata 按 `id`、`source`、实际启动目标加启动参数依次匹配，避免来源变化导致启动次数清零。
+- 目标不存在或启动参数不可解析时，不复用旧记录，重新解析 `.lnk` / `.exe`。
 - `scan_apps` 只启动后台扫描线程并立即返回，不直接返回应用列表；托盘扫描和启动扫描也走同一后台扫描入口。
 - 后台扫描由进程内 `SCAN_RUNNING` 防重复；已有扫描运行时再次触发扫描会直接忽略。
 - 后台扫描开始和结束会发送 `scan-state-changed` 事件；扫描运行时托盘 `扫描` 菜单项通过保存的 `MenuItem` 置灰，主界面扫描按钮显示 spinner。
@@ -131,7 +131,8 @@ cmd /c "call `"$vsdev`" -arch=x64 && npm run tauri dev"
 - 扫描范围改为只扫描监听目录第一层，不再递归子目录。`scan_directory` 函数移除 `pending` 栈，直接用 `fs::read_dir` 遍历单层。
 - `initials` 和 `searchText` 在 Rust 扫描阶段生成；`searchText` 只保存普通文本、路径、英文分词和英文首字母。
 - 中文拼音搜索由 Rust 后端 `search_apps` 命令使用 `ib-pinyin` 执行，前端不要重复计算拼音索引。
-- 真实启动由 Rust 后端 `launch_app` 执行，使用条目中的路径、启动参数和工作目录。
+- 真实启动由 Rust 后端 `launch_app` 执行，使用条目中的路径、启动参数和工作目录；工作目录由 `resolve_working_dir()` 解析，失效时回退到可执行文件所在目录（见下）。
+- 失效起始位置容错：`resolve_working_dir()` 在起始位置不存在时回退到可执行文件所在目录，两者都不可用时返回 `None`（不调用 `current_dir`，继承当前进程目录）；`CreateProcessW` 遇到无效 `lpCurrentDirectory` 会报 os error 267「目录名称无效」，这是双击快捷方式能打开、本软件启动不了的直接原因。不做版本号猜测或目录推断。
 - `launch_app` 先用 `Command::spawn()` 启动；如果 Windows 返回 raw os error `740`，再用 `ShellExecuteW` + `runas` 重试，让系统弹 UAC。
 - `shell:AppsFolder\...` 条目直接用 `ShellExecuteW` + `open` 启动，不走 `Command::spawn()`。
 - 后端返回应用列表前统一排序：启动次数从大到小，次数相同按名称排序。
