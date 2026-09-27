@@ -18,12 +18,12 @@ Windows 软件启动器，Tauri v2 (Rust) + React 19 + TypeScript + Vite。常�
 
 | 文件 | 行数 | 职责 |
 |------|------|------|
-| `src-tauri/src/lib.rs` | ~2610 | **全部后端逻辑**（20 个 Tauri command + 扫描/启动/图标/设置/窗口） |
+| `src-tauri/src/lib.rs` | ~2660 | **全部后端逻辑**（19 个 Tauri command + 扫描/启动/图标/设置/窗口） |
 | `src-tauri/src/main.rs` | ~5 | Windows 子系统入口 |
 | `src-tauri/Cargo.toml` | ~29 | Rust 依赖 |
 | `src-tauri/tauri.conf.json` | - | Tauri 配置、窗口权限 |
 | `src-tauri/capabilities/default.json` | - | IPC 权限 |
-| `src/App.tsx` | ~1440 | **全部前端**（LauncherWindow / SettingsWindow / AboutWindow） |
+| `src/App.tsx` | ~1470 | **全部前端**（LauncherWindow / SettingsWindow / AboutWindow） |
 | `src/App.css` | - | 全局样式 |
 | `index.html` | - | 前端入口 |
 | `package.json` | - | npm 配置 |
@@ -55,7 +55,7 @@ Windows 软件启动器，Tauri v2 (Rust) + React 19 + TypeScript + Vite。常�
 | `WATCHER_GENERATION` | 53 | 目录监控代际（重启时递增） |
 | `WATCH_TRIGGER` | 54 | 目录监控防抖计数器 |
 
-### Tauri Commands（20 个）
+### Tauri Commands（19 个）
 
 | Command | 行号 | 功能 |
 |---------|------|------|
@@ -70,54 +70,64 @@ Windows 软件启动器，Tauri v2 (Rust) + React 19 + TypeScript + Vite。常�
 | `add_app` | 268 | 手动添加应用 |
 | `launch_app` | 273 | 启动应用（含 UAC 提权） |
 | `hide_app` | 281 | 隐藏/删除应用 |
-| `pin_app` | 288 | 置顶应用 |
-| `reset_app_position` | 295 | 重置应用排序 |
-| `rename_app` | 302 | 修改自定义名称 |
-| `open_app_directory` | 309 | 打开应用所在目录 |
-| `dismiss_main_window` | 314 | 关闭主窗口 |
-| `close_settings_window` | 319 | 关闭设置窗口 |
+| `restore_app` | 288 | 恢复隐藏应用 |
+| `permanent_delete_app` | 295 | 永久删除应用 |
+| `pin_app` | 302 | 置顶应用 |
+| `reset_app_position` | 309 | 重置应用排序 |
+| `rename_app` | 316 | 修改自定义名称 |
+| `open_app_directory` | 323 | 打开应用所在目录 |
+| `dismiss_main_window` | 328 | 关闭主窗口 |
+| `close_settings_window` | 333 | 关闭设置窗口 |
 
 ### 核心流程
 
 #### 扫描流程
 ```
 scan_apps (243)
-  → spawn_scan (398)
-    → [后台线程] scan_store_and_emit (503)
-      → scan_configured_apps (1082)  // 遍历监听目录
-        → scan_directory (1132)      // 扫描单层 .exe/.lnk（不递归）
-        → scan_start_apps (1210)     // PowerShell Get-StartApps
-      → store_apps (388)             // 写入 apps.json
-      → emit_apps_updated_to_visible_main (559)  // 主窗口可见时推送
+  → spawn_scan (412)
+    → [后台线程] scan_store_and_emit (518)
+      → scan_configured_apps (1114)  // 遍历监听目录
+        → scan_directory (1164)      // 扫描单层 .exe/.lnk（不递归）
+        → scan_start_apps (1242)     // PowerShell Get-StartApps
+      → store_apps (402)             // 写入 apps.json
+      → emit_apps_updated_to_visible_main (574)  // 主窗口可见时推送
 ```
 
 #### 目录监控流程
 ```
-run() setup (2573)
-  → start_directory_watcher (415)
+run() setup (2615)
+  → start_directory_watcher (429)
     → notify::recommended_watcher 监听所有目录 (NonRecursive)
     → 收到事件 → WATCH_TRIGGER 递增 → 30s 后若计数器未变 → spawn_scan
 
 save_settings (221)
   → 检测 watched_directories 变化
-  → restart_directory_watcher (483) → 递增 WATCHER_GENERATION
+  → restart_directory_watcher (498) → 递增 WATCHER_GENERATION
 ```
 
 #### 启动流程
 ```
 launch_app (273)
-  → launch_stored_app (743)
-  → start_process (953)         // Command::spawn
-    → 失败 740 → shell_execute (1001)  // ShellExecuteW runas UAC
+  → launch_stored_app (758)
+  → start_process (985)         // Command::spawn
+    → 失败 740 → shell_execute (1033)  // ShellExecuteW runas UAC
   → emit apps-updated
   → dismiss_main_window
 ```
 
+#### 隐藏/恢复/删除
+```
+hide_app (281) → hide_stored_app (788)
+  → physical_delete_enabled → permanent_delete_stored_app (805)
+restore_app (288) → restore_stored_app (818)
+permanent_delete_app (295) → permanent_delete_stored_app (805)
+```
+
 #### 窗口生命周期
 ```
-show_main_window (2366) → 存在则显示，否则创建
-dismiss_window (2315)
-  → 轻量模式: dismiss_webview_window (2321) → 隐藏 + schedule_delayed_destroy (2332, 60s)
+show_main_window (2407) → 存在则显示，否则创建（高度由 main_window_height (2398) 根据 icon_size 计算）
+dismiss_window (2347)
+  → 轻量模式: dismiss_webview_window (2353) → 隐藏 + schedule_delayed_destroy (2364, 60s)
   → 非轻量模式: 隐藏（保留 WebView）
 ```
 
@@ -129,9 +139,9 @@ dismiss_window (2315)
 ## 前端架构 (`src/App.tsx`)
 
 三个组件通过 URL query `?view=` 路由：
-- `LauncherWindow` (169) — 主界面：搜索框、6列网格、扫描按钮、右键菜单
-- `SettingsWindow` (916) — 五个标签页：目录监听/图标/界面/其他/信息
-- `AboutWindow` (1421) — 版本信息
+- `LauncherWindow` (169) — 主界面：搜索框、6列网格、扫描按钮、右键菜单（置顶/重置位置/修改名称/打开所在目录/重建图标/删除；隐藏应用显示恢复/永久删除）
+- `SettingsWindow` (966) — 五个标签页：目录监听/图标/界面/其他/信息
+- `AboutWindow` (1471) — 版本信息
 
 ### 核心状态
 - `apps: AppEntry[]` — 应用列表
