@@ -2674,11 +2674,22 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
+                // 用 Down 而非 Up：失焦自动隐藏有 120ms 宽限（Focused(false) 分支），
+                // 若在 Up 时切换，用户按住托盘超过 120ms 会先被失焦逻辑隐藏、
+                // 再被这里重新显示（表现为闪烁）。Down 在按下瞬间执行，必先于宽限期。
+                button_state: MouseButtonState::Down,
                 ..
             } = event
             {
-                show_main_window(tray.app_handle());
+                let app = tray.app_handle();
+                // 已可见则隐藏（切换），否则显示。
+                if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+                    if window.is_visible().unwrap_or(false) {
+                        dismiss_window(app, MAIN_LABEL);
+                        return;
+                    }
+                }
+                show_main_window(app);
             }
         });
 

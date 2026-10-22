@@ -58,6 +58,8 @@ button {
   gap: 7px;
   font-size: 14px;
   font-weight: 650;
+  user-select: none;
+  cursor: default;
 }
 
 .app-mark {
