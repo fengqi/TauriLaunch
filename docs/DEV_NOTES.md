@@ -141,6 +141,7 @@ cmd /c "call `"$vsdev`" -arch=x64 && npm run tauri dev"
 - 前端 `添加` 使用系统文件选择框选择单个 `.exe` 或 `.lnk`；打开选择框前调用 `set_main_dialog_open(true)`，结束后恢复为 `false`，避免主窗口失焦自动隐藏。
 - 后端 `add_app` 复用 `.exe` / `.lnk` 构造逻辑；已有可见条目不重复添加，隐藏条目恢复显示并将 `launches` 置为 0。
 - 前端搜索框有清空按钮；点击关闭、失焦隐藏、启动应用、后端通知主窗口即将隐藏或销毁时都清空搜索状态。
+- 前端搜索框支持方向键网格导航：`selectedIndex` 状态记录选中位置，上下跨一行、左右移动一格（列数在运行时按网格第一行的 `offsetTop` 计算，兜底 6 列）；选中项通过 `.app-tile.selected` 复用悬停的高亮样式；鼠标悬停条目会同步选中位置，保证回车始终启动当前高亮项；`filteredApps` 变化时重置选中位置，键盘移动时用 `scrollIntoView({ block: "nearest" })` 滚动到可见。
 - 前端右键应用条目显示自定义菜单，并屏蔽 WebView 默认右键菜单。
 - 修改名称写入 `customName`，扫描时保留；只重建显示名称、首字母和搜索索引，不修改路径、启动参数和工作目录。
 - 条目隐藏由 Rust 后端 `hide_app` 执行，隐藏状态写入 `apps.json` 并在重新扫描时保留。

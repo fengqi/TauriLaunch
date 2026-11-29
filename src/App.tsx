@@ -186,6 +186,7 @@ function LauncherWindow() {
     defaultSettings.enterLaunchEnabled,
   );
   const [scanning, setScanning] = useState(false);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
   const [contextMenu, setContextMenu] = useState<AppContextMenuState | null>(
     null,
@@ -199,6 +200,7 @@ function LauncherWindow() {
   });
   const appsRef = useRef<AppEntry[]>([]);
   const queryRef = useRef("");
+  const gridRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -386,6 +388,11 @@ function LauncherWindow() {
       window.clearTimeout(timer);
     };
   }, [apps, query, liveSearchEnabled, searchDelayMs]);
+
+  // 搜索结果变化后旧的选中位置失效，重置键盘选中态
+  useEffect(() => {
+    setSelectedIndex(null);
+  }, [filteredApps]);
 
   useLayoutEffect(() => {
     if (!tooltip || !tooltipRef.current) {
@@ -636,13 +643,71 @@ function LauncherWindow() {
     }
   }
 
+  // 计算网格实际列数（同一行 offsetTop 相同），CSS 中默认 6 列
+  function getGridColumnCount(): number {
+    const grid = gridRef.current;
+    if (!grid || grid.children.length < 2) {
+      return 6;
+    }
+    const firstTop = (grid.children[0] as HTMLElement).offsetTop;
+    let columns = 0;
+    for (const child of Array.from(grid.children)) {
+      if ((child as HTMLElement).offsetTop !== firstTop) {
+        break;
+      }
+      columns += 1;
+    }
+    return columns || 6;
+  }
+
+  // 方向键网格导航：上下跨一行、左右移动一格，首次按方向键选中第一个结果
+  function getArrowNavigationIndex(key: string): number | null {
+    const count = filteredApps.length;
+    if (count === 0) {
+      return null;
+    }
+    if (selectedIndex == null) {
+      return 0;
+    }
+    const columns = getGridColumnCount();
+    switch (key) {
+      case "ArrowDown":
+        return Math.min(selectedIndex + columns, count - 1);
+      case "ArrowUp":
+        return Math.max(selectedIndex - columns, 0);
+      case "ArrowRight":
+        return Math.min(selectedIndex + 1, count - 1);
+      case "ArrowLeft":
+        return Math.max(selectedIndex - 1, 0);
+      default:
+        return null;
+    }
+  }
+
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (!liveSearchEnabled) {
       return;
     }
+    if (event.key.startsWith("Arrow")) {
+      const next = getArrowNavigationIndex(event.key);
+      if (next == null) {
+        return;
+      }
+      event.preventDefault();
+      setSelectedIndex(next);
+      // 滚动到选中项可见（block: nearest 避免滚动外层容器）
+      (gridRef.current?.children[next] as HTMLElement | undefined)?.scrollIntoView({
+        block: "nearest",
+      });
+      return;
+    }
     if (enterLaunchEnabled && event.key === "Enter" && filteredApps.length > 0) {
       event.preventDefault();
-      void launchApp(filteredApps[0]);
+      const target =
+        selectedIndex != null && selectedIndex < filteredApps.length
+          ? filteredApps[selectedIndex]
+          : filteredApps[0];
+      void launchApp(target);
     }
   }
 
@@ -776,14 +841,17 @@ function LauncherWindow() {
         </section>
       ) : (
         <section
+          ref={gridRef}
           className="app-grid"
           aria-label="应用列表"
           style={{ "--app-icon-size": `${iconSize}px` } as CSSProperties}
         >
-          {filteredApps.map((app) => (
+          {filteredApps.map((app, index) => (
             <div
               key={app.id}
-              className={`app-tile${app.hidden ? " hidden-app" : ""}`}
+              className={`app-tile${app.hidden ? " hidden-app" : ""}${
+                selectedIndex === index ? " selected" : ""
+              }`}
               role="button"
               tabIndex={0}
               onClick={() => void launchApp(app)}
@@ -797,7 +865,11 @@ function LauncherWindow() {
                 }
               }}
               onContextMenu={(event) => showAppContextMenu(app, event)}
-              onMouseEnter={(event) => showAppTooltip(app, event)}
+              onMouseEnter={(event) => {
+                // 鼠标悬停同步选中位置，保证回车启动的是当前高亮项
+                setSelectedIndex(index);
+                showAppTooltip(app, event);
+              }}
               onMouseLeave={hideAppTooltip}
               onFocus={(event) => showAppTooltip(app, event)}
               onBlur={hideAppTooltip}

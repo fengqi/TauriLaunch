@@ -187,7 +187,8 @@ button {
 
 .toolbar-button:hover,
 .app-tile:hover,
-.app-tile:focus-visible {
+.app-tile:focus-visible,
+.app-tile.selected {
   border-color: #3b82f6;
   background: #f0f7ff;
 }
